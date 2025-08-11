@@ -14,12 +14,14 @@ const escapeHTML = (str) => {
 const HeartTransplantMatcher = () => {
   const [recipients, setRecipients] = useState([]);
   const [donor, setDonor] = useState({
-    name: '',
+    hospital: '',
+    customName: '',
     gender: '',
     age: '',
     height: '',
     weight: '',
-    bloodType: ''
+    bloodType: '',
+    graftAvailableDate: ''
   });
   const [matchResults, setMatchResults] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -29,6 +31,21 @@ const HeartTransplantMatcher = () => {
 
   // Available blood types
   const bloodTypes = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
+  
+  // Greek hospitals
+  const greekHospitals = [
+    'Evangelismos Hospital - Athens',
+    'Onassis Cardiac Surgery Center - Athens',
+    'General Hospital of Athens "Laiko"',
+    'Attikon University Hospital - Athens',
+    'Ahepa University Hospital - Thessaloniki',
+    'Papageorgiou General Hospital - Thessaloniki',
+    'University Hospital of Patras',
+    'University Hospital of Ioannina',
+    'General Hospital of Heraklion "Venizeleio"',
+    'General Hospital of Rhodes',
+    'Custom'
+  ];
   
   // Extract ABO type from full blood type (ignore Rhesus for compatibility)
   const getABOType = (bloodType) => {
@@ -208,8 +225,14 @@ const handleFileUpload = async (e) => {
   
   const handleCalculateMatches = () => {
   // Validate donor data
-  const donorFields = ['name', 'gender', 'age', 'height', 'weight', 'bloodType'];
+  const donorFields = ['hospital', 'gender', 'age', 'height', 'weight', 'bloodType', 'graftAvailableDate'];
   const missingFields = donorFields.filter(field => !donor[field]);
+  
+  // Check if custom name is required but missing
+  if (donor.hospital === 'Custom' && !donor.customName) {
+    setError('Please provide a custom name when "Custom" hospital is selected');
+    return;
+  }
   
   if (missingFields.length) {
     setError(`Please fill in all donor fields: ${missingFields.join(', ')}`);
@@ -344,11 +367,12 @@ const generatePDF = () => {
         </head>
         <body>
           <h1>Heart Transplant Match Report</h1>
-          <p><strong>Donor:</strong> ${escapeHTML(donor.name)}</p>
+          <p><strong>Donor Hospital:</strong> ${escapeHTML(donor.hospital === 'Custom' ? donor.customName : donor.hospital)}</p>
+          <p><strong>Graft Available:</strong> ${escapeHTML(new Date(donor.graftAvailableDate).toLocaleDateString('en-GB'))}</p>
           <p><strong>Details:</strong> ${escapeHTML(donor.gender)}, Age: ${escapeHTML(donor.age)}, Blood Type: ${escapeHTML(donor.bloodType)}</p>
           <p><strong>Physical:</strong> Height: ${escapeHTML(donor.height)}cm, Weight: ${escapeHTML(donor.weight)}kg</p>
           <p><strong>Donor PHM:</strong> ${escapeHTML(matchResults[0].donorPHM.toFixed(2))}g</p>
-          <p><strong>Generated:</strong> ${escapeHTML(new Date().toLocaleDateString())}</p>
+          <p><strong>Generated:</strong> ${escapeHTML(new Date().toLocaleDateString('en-GB'))}</p>
           
           <table>
             <thead>
@@ -373,7 +397,7 @@ const generatePDF = () => {
                   <td>${result.id}</td>
                   <td>${result.name}</td>
                   <td>${result.age}</td>
-                  <td>${result.dateAdded.toLocaleDateString()}</td>
+                  <td>${result.dateAdded.toLocaleDateString('en-GB')}</td>
                   <td class="${result.status <= 2 ? 'priority-high' : result.status <= 4 ? 'priority-medium' : 'priority-low'}">${result.status}</td>
                   <td>${result.bloodType || "Unknown"}</td>
                   <td>${result.aboMatch ? "✓" : "✗"}</td>
@@ -460,16 +484,45 @@ const generatePDF = () => {
       {/* Donor Information Section */}
       <div className="mb-8 p-4 border rounded-lg bg-gray-50">
         <h2 className="text-xl font-semibold mb-3">Step 2: Enter Donor Information</h2>
+        <p className="mb-3 text-sm text-gray-600">
+          Select the donor hospital and enter cardiac graft availability date along with donor biometrics.
+        </p>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Name</label>
-            <input 
-              type="text" 
-              name="name" 
-              value={donor.name} 
+            <label className="block text-sm font-medium text-gray-700 mb-1">Hospital</label>
+            <select 
+              name="hospital" 
+              value={donor.hospital} 
               onChange={handleDonorChange} 
               className="w-full p-2 border rounded"
-              placeholder="Donor name"
+            >
+              <option value="">Select hospital</option>
+              {greekHospitals.map(hospital => (
+                <option key={hospital} value={hospital}>{hospital}</option>
+              ))}
+            </select>
+          </div>
+          {donor.hospital === 'Custom' && (
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Custom Name</label>
+              <input 
+                type="text" 
+                name="customName" 
+                value={donor.customName} 
+                onChange={handleDonorChange} 
+                className="w-full p-2 border rounded"
+                placeholder="Enter custom hospital/donor name"
+              />
+            </div>
+          )}
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Graft Available Date</label>
+            <input 
+              type="date" 
+              name="graftAvailableDate" 
+              value={donor.graftAvailableDate} 
+              onChange={handleDonorChange} 
+              className="w-full p-2 border rounded"
             />
           </div>
           <div>
@@ -593,7 +646,7 @@ const generatePDF = () => {
                     <td className="py-2 px-4 border text-center">{index + 1}</td>
                     <td className="py-2 px-4 border">{result.id}</td>
                     <td className="py-2 px-4 border">{result.name}</td>
-                    <td className="py-2 px-4 border">{result.dateAdded.toLocaleDateString()}</td>
+                    <td className="py-2 px-4 border">{result.dateAdded.toLocaleDateString('en-GB')}</td>
                     <td className="py-2 px-4 border text-center font-semibold" style={{
                       color: result.status <= 2 ? '#dc2626' : result.status <= 4 ? '#ea580c' : '#16a34a'
                     }}>
