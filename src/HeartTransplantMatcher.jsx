@@ -1,15 +1,12 @@
 // HeartTransplantMatcher.jsx - Complete version with blood type support and PDF fixes
 import React, { useState, useRef } from 'react';
 import ExcelJS from 'exceljs';
-
-const escapeHTML = (str) => {
-  if (!str) return '';
-  return str.replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-           .replace(/"/g, '&quot;')
-           .replace(/'/g, '&#039;');
-};
+import {
+  escapeHTML,
+  extractCellValue,
+  parseDaysInStatus,
+  compareMatchResults
+} from './allocationUtils';
 
 const HeartTransplantMatcher = () => {
   const [recipients, setRecipients] = useState([]);
@@ -151,11 +148,11 @@ const handleFileUpload = async (e) => {
     
     // Get headers
     worksheet.getRow(1).eachCell((cell, colNumber) => {
-      headers[colNumber - 1] = cell.value.toString().toLowerCase();
+      headers[colNumber - 1] = cell.value != null ? cell.value.toString().trim().toLowerCase() : '';
     });
     
     // Check for required columns (updated list)
-    const requiredColumns = ['dateadded', 'id', 'name', 'gender', 'age', 'height', 'weight', 'status'];
+    const requiredColumns = ['dateadded', 'id', 'name', 'gender', 'age', 'height', 'weight', 'status', 'days_in_status'];
     const missingColumns = requiredColumns.filter(col => !headers.includes(col));
     
     if (missingColumns.length) {
@@ -170,29 +167,35 @@ const handleFileUpload = async (e) => {
     }
     
     // Convert rows to JSON
+    const allowedColumns = new Set([...requiredColumns, 'bloodtype']);
     worksheet.eachRow((row, rowNumber) => {
       if (rowNumber === 1) return; // Skip header row
       
       const rowData = {};
       row.eachCell((cell, colNumber) => {
         const header = headers[colNumber - 1];
+        if (!allowedColumns.has(header)) return;
+        const value = extractCellValue(cell.value);
         
         // Special handling for date column
         if (header === 'dateadded') {
           // Handle Excel date format
-          if (cell.value instanceof Date) {
-            rowData[header] = cell.value;
-          } else if (typeof cell.value === 'number') {
+          if (value instanceof Date) {
+            rowData[header] = value;
+          } else if (typeof value === 'number') {
             // Excel date serial number
-            rowData[header] = new Date((cell.value - 25569) * 86400 * 1000);
+            rowData[header] = new Date((value - 25569) * 86400 * 1000);
           } else {
             // Try to parse as string date
-            rowData[header] = new Date(cell.value);
+            rowData[header] = new Date(value);
           }
         } else {
-          rowData[header] = cell.value;
+          rowData[header] = value;
         }
       });
+
+      // Treat blank days_in_status cells as 0
+      rowData.days_in_status = parseDaysInStatus(rowData.days_in_status);
       
       // Normalize the blood type field name
       if (rowData.bloodtype && !rowData.bloodType) {
@@ -299,31 +302,15 @@ const handleFileUpload = async (e) => {
         rhesusWarning,
         // Parse status as number
         status: parseInt(recipient.status) || 7,
+        // Accumulated days in current status (blank treated as 0)
+        daysInStatus: parseDaysInStatus(recipient.days_in_status),
         // Ensure dateAdded is a Date object
         dateAdded: recipient.dateadded instanceof Date ? recipient.dateadded : new Date(recipient.dateadded)
       };
     });
     
-    // Sort by: PHM risk level → ABO compatibility → Status → Date added
-    const sortedResults = [...results].sort((a, b) => {
-      // 1. Risk level (Acceptable first)
-      if (a.riskLevel !== b.riskLevel) {
-        return a.riskLevel === 'Acceptable' ? -1 : 1;
-      }
-      
-      // 2. ABO blood type compatibility
-      if (a.aboMatch !== b.aboMatch) {
-        return a.aboMatch ? -1 : 1;
-      }
-      
-      // 3. Patient status (lower number = higher priority)
-      if (a.status !== b.status) {
-        return a.status - b.status;
-      }
-      
-      // 4. Date added (older dates first)
-      return a.dateAdded - b.dateAdded;
-    });
+    // Sort by: PHM risk level → ABO compatibility → Status → Days in status (desc) → Date added (asc)
+    const sortedResults = [...results].sort(compareMatchResults);
     
     setMatchResults(sortedResults);
     
@@ -348,18 +335,24 @@ const generatePDF = () => {
 
   try {
     const printWindow = window.open('', '_blank');
+    if (!printWindow) {
+      setError('Pop-up blocked. Please allow pop-ups for this site to generate the PDF report.');
+      return;
+    }
     
     printWindow.document.write(`
       <html>
         <head>
           <title>Heart Transplant Match Report</title>
           <style>
-            body { font-family: Arial, sans-serif; padding: 20px; font-size: 12px; }
+            body { font-family: Arial, sans-serif; padding: 20px; font-size: 12px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
             table { border-collapse: collapse; width: 100%; margin: 10px 0; }
             th, td { border: 1px solid #ddd; padding: 6px; text-align: left; }
             th { background-color: #4285F4; color: white; font-size: 10px; }
             .high-risk { background-color: #fecaca; color: #991b1b; }
             .acceptable { background-color: #bbf7d0; color: #166534; }
+            .abo-match { background-color: #bbf7d0; color: #166534; text-align: center; font-size: 16px; font-weight: bold; }
+            .abo-mismatch { background-color: #fecaca; color: #991b1b; text-align: center; font-size: 16px; font-weight: bold; }
             .priority-high { color: #dc2626; font-weight: bold; }
             .priority-medium { color: #ea580c; font-weight: bold; }
             .priority-low { color: #16a34a; }
@@ -383,8 +376,9 @@ const generatePDF = () => {
                 <th>Age</th>
                 <th>Date Added</th>
                 <th>Status</th>
+                <th>Days in Status</th>
                 <th>Blood Type</th>
-                <th>ABO Match</th>
+                <th style="text-align: center;">ABO Match</th>
                 <th>Rh Warn</th>
                 <th>PHM Ratio</th>
                 <th>Risk Level</th>
@@ -394,16 +388,17 @@ const generatePDF = () => {
               ${matchResults.map((result, index) => `
                 <tr>
                   <td>${index + 1}</td>
-                  <td>${result.id}</td>
-                  <td>${result.name}</td>
-                  <td>${result.age}</td>
-                  <td>${result.dateAdded.toLocaleDateString('en-GB')}</td>
-                  <td class="${result.status <= 2 ? 'priority-high' : result.status <= 4 ? 'priority-medium' : 'priority-low'}">${result.status}</td>
-                  <td>${result.bloodType || "Unknown"}</td>
-                  <td>${result.aboMatch ? "✓" : "✗"}</td>
+                  <td>${escapeHTML(result.id)}</td>
+                  <td>${escapeHTML(result.name)}</td>
+                  <td>${escapeHTML(result.age)}</td>
+                  <td>${escapeHTML(result.dateAdded.toLocaleDateString('en-GB'))}</td>
+                  <td class="${result.status <= 2 ? 'priority-high' : result.status <= 4 ? 'priority-medium' : 'priority-low'}">${escapeHTML(result.status)}</td>
+                  <td>${escapeHTML(result.daysInStatus)}</td>
+                  <td>${escapeHTML(result.bloodType || 'Unknown')}</td>
+                  <td class="${result.aboMatch ? 'abo-match' : 'abo-mismatch'}">${result.aboMatch ? '✓' : '✗'}</td>
                   <td>${result.rhesusWarning ? "⚠" : "-"}</td>
-                  <td>${result.phmRatio.toFixed(2)}</td>
-                  <td class="${result.riskLevel === 'High Risk' ? 'high-risk' : 'acceptable'}">${result.riskLevel}</td>
+                  <td>${escapeHTML(result.phmRatio.toFixed(2))}</td>
+                  <td class="${result.riskLevel === 'High Risk' ? 'high-risk' : 'acceptable'}">${escapeHTML(result.riskLevel)}</td>
                 </tr>
               `).join('')}
             </tbody>
@@ -414,7 +409,8 @@ const generatePDF = () => {
             <li>PHM Risk Level (Acceptable first)</li>
             <li>ABO Blood Type Compatibility</li>
             <li>Patient Status (1=highest priority)</li>
-            <li>Date Added to List (oldest first)</li>
+            <li>Accumulated Days in Status (most days first)</li>
+            <li>Date Added to List (oldest first — tie-breaker)</li>
           </ol>
           
           <h3>Risk Categories:</h3>
@@ -453,12 +449,13 @@ const generatePDF = () => {
         <h2 className="text-xl font-semibold mb-3">Step 1: Upload Recipient List</h2>
         <p className="mb-3 text-sm text-gray-600">
           Upload an Excel file (.xlsx) containing recipient information with columns: 
-          dateAdded, id, name, gender, age, height (cm), weight (kg), bloodType, status (1-7)
+          dateAdded, id, name, gender, age, height (cm), weight (kg), bloodType, status (1-7), days_in_status
         </p>
         <div className="mb-2 text-xs text-gray-500">
           <strong>Column details:</strong><br/>
-          • dateAdded: Date patient was added to waiting list<br/>
+          • dateAdded: Initial date patient was added to waiting list (used as tie-breaker)<br/>
           • status: Priority level (1=highest priority, 7=lowest priority)<br/>
+          • days_in_status: Accumulated days in current status (blank treated as 0; higher value = higher priority)<br/>
           • bloodType: Include Rh factor (e.g., A+, B-, O+, AB-)
         </div>
         
@@ -628,6 +625,7 @@ const generatePDF = () => {
                   <th className="py-2 px-4 border">Name</th>
                   <th className="py-2 px-4 border">Date Added</th>
                   <th className="py-2 px-4 border">Status</th>
+                  <th className="py-2 px-4 border">Days in Status</th>
                   <th className="py-2 px-4 border">Gender</th>
                   <th className="py-2 px-4 border">Blood Type</th>
                   <th className="py-2 px-4 border">ABO Compatible</th>
@@ -652,6 +650,7 @@ const generatePDF = () => {
                     }}>
                       {result.status}
                     </td>
+                    <td className="py-2 px-4 border text-center">{result.daysInStatus}</td>
                     <td className="py-2 px-4 border">{result.gender}</td>
                     <td className="py-2 px-4 border">{result.bloodType || "Unknown"}</td>
                     <td className="py-2 px-4 border text-center font-bold">
@@ -691,7 +690,8 @@ const generatePDF = () => {
                     <li><strong>PHM (Predicted Heart Mass):</strong> Calculated using formulas from Kransdorf et al. research</li>
                     <li><strong>High Risk:</strong> Donor-to-recipient PHM ratio &lt; 0.86</li>
                     <li><strong>Optimal match:</strong> Donor-to-recipient PHM ratio between 0.983 and 1.039 (Well-Matched)</li>
-                    <li><strong>Results sorting:</strong> PHM risk level first, then ABO compatibility, then patient status, then date added</li>
+                    <li><strong>Status waiting-time rules:</strong> Upgrading starts at 0 days; downgrading recovers prior time in that status plus credits time from higher statuses; initial listing date serves as tie-breaker</li>
+                    <li><strong>Results sorting:</strong> PHM risk level first, then ABO compatibility, then patient status, then accumulated days in status (most days first), then date added (oldest first as tie-breaker)</li>
                   </ul>
                 </div>
                 
