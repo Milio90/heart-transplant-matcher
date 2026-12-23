@@ -7,6 +7,7 @@ import {
   parseDaysInStatus,
   compareMatchResults
 } from './allocationUtils';
+import { hospitalGroups } from './hospitals';
 
 const HeartTransplantMatcher = () => {
   const [recipients, setRecipients] = useState([]);
@@ -28,21 +29,6 @@ const HeartTransplantMatcher = () => {
 
   // Available blood types
   const bloodTypes = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
-  
-  // Greek hospitals
-  const greekHospitals = [
-    'Evangelismos Hospital - Athens',
-    'Onassis Cardiac Surgery Center - Athens',
-    'General Hospital of Athens "Laiko"',
-    'Attikon University Hospital - Athens',
-    'Ahepa University Hospital - Thessaloniki',
-    'Papageorgiou General Hospital - Thessaloniki',
-    'University Hospital of Patras',
-    'University Hospital of Ioannina',
-    'General Hospital of Heraklion "Venizeleio"',
-    'General Hospital of Rhodes',
-    'Custom'
-  ];
   
   // Extract ABO type from full blood type (ignore Rhesus for compatibility)
   const getABOType = (bloodType) => {
@@ -494,9 +480,16 @@ const generatePDF = () => {
               className="w-full p-2 border rounded"
             >
               <option value="">Select hospital</option>
-              {greekHospitals.map(hospital => (
-                <option key={hospital} value={hospital}>{hospital}</option>
+              {hospitalGroups.map(group => (
+                <optgroup key={group.region} label={group.region}>
+                  {group.hospitals.map(hospital => (
+                    <option key={hospital} value={hospital}>{hospital}</option>
+                  ))}
+                </optgroup>
               ))}
+              <optgroup label="Other">
+                <option value="Custom">Custom (enter manually)</option>
+              </optgroup>
             </select>
           </div>
           {donor.hospital === 'Custom' && (
